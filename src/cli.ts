@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import path from "node:path";
 import {
   buildDemoReport,
   buildReport,
@@ -9,26 +10,34 @@ import {
   type PiiKind,
   type ScrubMode,
 } from "./scrubber.js";
+import {
+  filterReportWithBaseline,
+  loadBaseline,
+  loadConfig,
+  saveBaseline,
+} from "./baseline.js";
 import { formatHtml, formatMarkdown, formatSarif, formatTable } from "./reporter.js";
 
 function printHelp(): void {
   console.log(`
-piiscrub v0.2.0 — Zero-dependency local PII & secret scrubber for LLM prompts, datasets & logs
+piiscrub v0.3.0 — Zero-dependency local PII & secret scrubber for LLM prompts, datasets & logs
 
 Usage:
   piiscrub [path] [options]
   cat prompts.jsonl | piiscrub --stdin --scrub --mode token --map-out map.json
-  cat llm_reply.txt | piiscrub --stdin --restore map.json
 
 Options:
   --scrub                  Redact detected PII/secrets in-place (creates *.piiscrub.bak)
   --mode <tag|token>       Redaction style: tag ([REDACTED_EMAIL]) or reversible token ([EMAIL_1])
   --map-out <file>         Write reversible token map JSON (requires --mode token)
-  --restore <map.json>     Restore tokenized text back to originals (with --stdin)
+  --restore <map.json>     Restore tokenized text back to originals
   --no-backup              Do not write *.piiscrub.bak backup files when scrubbing
   --dry-run                Preview redaction without modifying files
   --ignore <pattern>       Ignore matching file/dir path (repeatable; also reads .piiscrubignore)
   --exclude-kind <list>    Comma-separated detector kinds to skip (e.g. ipv4,phone)
+  --config <file>          Path to .piiscrubrc.json config file
+  --save-baseline <file>   Save current findings as a baseline JSON file
+  --baseline <file>        Only report new findings not present in baseline JSON
   --stdin                  Read text from standard input
   --format <fmt>           Output format: table | json | markdown | html | sarif (default: table)
   --out <file>             Write formatted report to a file
@@ -60,6 +69,9 @@ function main(): void {
   let useStdin = false;
   let format: "table" | "json" | "markdown" | "html" | "sarif" = "table";
   let outFile: string | undefined;
+  let configPath: string | undefined;
+  let saveBaselinePath: string | undefined;
+  let baselinePath: string | undefined;
   let failOnPii = false;
   let failOnCritical = false;
   let demo = false;
@@ -78,13 +90,13 @@ function main(): void {
     else if (a === "--mode" && args[i + 1]) {
       const m = args[++i];
       if (m === "tag" || m === "token") mode = m;
-    } else if (a === "--map-out" && args[i + 1]) {
-      mapOut = args[++i];
-    } else if (a === "--restore" && args[i + 1]) {
-      restoreMapPath = args[++i];
-    } else if (a === "--ignore" && args[i + 1]) {
-      ignorePatterns.push(args[++i]);
-    } else if (a === "--exclude-kind" && args[i + 1]) {
+    } else if (a === "--map-out" && args[i + 1]) mapOut = args[++i];
+    else if (a === "--restore" && args[i + 1]) restoreMapPath = args[++i];
+    else if (a === "--config" && args[i + 1]) configPath = args[++i];
+    else if (a === "--save-baseline" && args[i + 1]) saveBaselinePath = args[++i];
+    else if (a === "--baseline" && args[i + 1]) baselinePath = args[++i];
+    else if (a === "--ignore" && args[i + 1]) ignorePatterns.push(args[++i]);
+    else if (a === "--exclude-kind" && args[i + 1]) {
       for (const k of args[++i].split(",")) {
         const clean = k.trim() as PiiKind;
         if (clean) excludeKinds.push(clean);
@@ -94,11 +106,8 @@ function main(): void {
       if (f === "table" || f === "json" || f === "markdown" || f === "html" || f === "sarif") {
         format = f;
       }
-    } else if (a === "--out" && args[i + 1]) {
-      outFile = args[++i];
-    } else if (!a.startsWith("-")) {
-      target = a;
-    }
+    } else if (a === "--out" && args[i + 1]) outFile = args[++i];
+    else if (!a.startsWith("-")) target = a;
   }
 
   const render = (report: ReturnType<typeof buildReport>): string =>
@@ -117,9 +126,7 @@ function main(): void {
     if (format === "table") {
       console.log(formatTable(report));
       console.log("  Sample Reversible-Token Redacted Output:");
-      for (const line of sampleRedacted.split("\n")) {
-        console.log(`    ${line}`);
-      }
+      for (const line of sampleRedacted.split("\n")) console.log(`    ${line}`);
       console.log("");
     } else {
       console.log(render(report));
@@ -137,9 +144,7 @@ function main(): void {
   if (useStdin) {
     const input = readStdin();
     const res = scanText(input, "<stdin>", { scrub, mode, excludeKinds });
-    if (mapOut && res.tokenMap) {
-      fs.writeFileSync(mapOut, JSON.stringify(res.tokenMap, null, 2), "utf8");
-    }
+    if (mapOut && res.tokenMap) fs.writeFileSync(mapOut, JSON.stringify(res.tokenMap, null, 2), "utf8");
     if (scrub) {
       process.stdout.write(res.scrubbedContent ?? input);
       const report = buildReport([res]);
@@ -151,20 +156,35 @@ function main(): void {
     const rendered = render(report);
     if (outFile) fs.writeFileSync(outFile, rendered, "utf8");
     else console.log(rendered);
-
     if (failOnPii && report.totalFindings > 0) process.exit(1);
     if (failOnCritical && report.bySeverity.critical > 0) process.exit(1);
     process.exit(0);
   }
 
-  const report = scanPath(target, {
+  const baseDir = fs.statSync(path.resolve(target)).isDirectory()
+    ? path.resolve(target)
+    : path.dirname(path.resolve(target));
+  const cfg = loadConfig(baseDir, configPath);
+
+  let report = scanPath(target, {
     scrub,
     mode,
     dryRun,
     backup: !noBackup,
-    ignorePatterns,
-    excludeKinds,
+    ignorePatterns: [...(cfg.ignorePatterns ?? []), ...ignorePatterns],
+    excludeKinds: [...(cfg.excludeKinds ?? []), ...excludeKinds],
   });
+
+  if (saveBaselinePath) {
+    const saved = saveBaseline(saveBaselinePath, report.findings);
+    console.log(`Saved baseline with ${saved.count} finding(s) to ${saveBaselinePath}`);
+  }
+
+  const effectiveBaseline = baselinePath ?? cfg.baseline;
+  if (effectiveBaseline && fs.existsSync(effectiveBaseline)) {
+    const filtered = filterReportWithBaseline(report, loadBaseline(effectiveBaseline));
+    report = filtered.report;
+  }
 
   if (mapOut && report.tokenMap) {
     fs.writeFileSync(mapOut, JSON.stringify(report.tokenMap, null, 2), "utf8");
@@ -178,8 +198,10 @@ function main(): void {
     console.log(rendered);
   }
 
-  if (failOnPii && report.totalFindings > 0) process.exit(1);
-  if (failOnCritical && report.bySeverity.critical > 0) process.exit(1);
+  const effFailPii = failOnPii || Boolean(cfg.failOnPii);
+  const effFailCrit = failOnCritical || Boolean(cfg.failOnCritical);
+  if (effFailPii && report.totalFindings > 0) process.exit(1);
+  if (effFailCrit && report.bySeverity.critical > 0) process.exit(1);
 }
 
 main();

@@ -17,3 +17,12 @@ export {
 } from "./scrubber.js";
 
 export { formatTable, formatMarkdown, formatHtml, formatSarif } from "./reporter.js";
+export {
+  findingFingerprint,
+  saveBaseline,
+  loadBaseline,
+  filterReportWithBaseline,
+  loadConfig,
+  type PiiscrubConfig,
+  type BaselineFile,
+} from "./baseline.js";
