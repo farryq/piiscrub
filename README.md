@@ -2,43 +2,33 @@
 
 **Zero-dependency local PII & secret scrubber for LLM prompts, datasets (CSV/JSONL/TXT/MD), and logs.**
 
-Scan before you send prompts to external LLM APIs, commit fine-tuning datasets, or share support logs — 100% offline, instant, and zero external API calls.
+Scan, redact, or **reversibly tokenize** prompts before sending them to external LLM APIs — 100% offline, instant, and zero external API calls.
 
-## Why piiscrub?
+## What's New in v0.2.0
 
-- **Zero dependencies, 100% local**: Nothing leaves your machine.
-- **High-signal detectors**: Private keys, AWS/OpenAI/Anthropic/GitHub/Stripe/Slack API keys, JWTs, Luhn-verified credit cards, US SSNs, emails, phone numbers, and public IPv4 addresses (automatically skips loopback/private IPs).
-- **Safe in-place redaction**: `--scrub` replaces findings with deterministic tags (`[REDACTED_EMAIL]`, `[REDACTED_CARD]`, `[REDACTED_API_KEY]`, etc.) and saves a `*.piiscrub.bak` backup automatically.
-- **Pipe-friendly**: Scrub prompts or logs on the fly with `cat prompts.jsonl | npx @farryq/piiscrub --stdin --scrub`.
-- **CI/CD ready**: `--fail-on-pii`, `--fail-on-critical`, `--format markdown|json|html`, and a drop-in GitHub Action.
+- **Reversible Token Mode (`--mode token` + `--map-out` + `--restore`)**: Replace `alice@acme.com` with `[EMAIL_1]` consistently across a prompt, send to an LLM, then restore the LLM's reply locally with zero data leakage.
+- **SARIF 2.1.0 Output (`--format sarif`)**: Upload directly to GitHub Code Scanning / Security tab.
+- **New Detectors**: Database connection URIs with passwords (`postgres://`, `mysql://`, `mongodb+srv://`, `redis://`), `Bearer` tokens, and mod-97 validated **IBAN** numbers.
+- **Allowlisting**: Reads `.piiscrubignore` plus `--ignore <pattern>` and `--exclude-kind <kinds>`.
 
 ## Quick Start
 
 ```bash
-# Instant zero-config demo
+# Instant zero-config demo (reversible token mode)
 npx @farryq/piiscrub --demo
 
 # Audit a directory or dataset
 npx @farryq/piiscrub ./datasets
 
+# Reversible LLM prompt round-trip
+cat prompt.txt | npx @farryq/piiscrub --stdin --scrub --mode token --map-out map.json > safe_prompt.txt
+cat llm_reply.txt | npx @farryq/piiscrub --stdin --restore map.json > final_reply.txt
+
 # Scrub in-place (creates *.piiscrub.bak backups)
 npx @farryq/piiscrub ./datasets --scrub
 
-# Pipe stdin through piiscrub
-cat prompts.jsonl | npx @farryq/piiscrub --stdin --scrub > prompts.clean.jsonl
-
-# Generate a standalone HTML audit report
-npx @farryq/piiscrub ./datasets --format html --out pii-report.html
-```
-
-## GitHub Actions
-
-```yaml
-- uses: farryq/piiscrub@v0.1.0
-  with:
-    path: ./datasets
-    fail-on-pii: "true"
-    format: markdown
+# Generate SARIF 2.1.0 for GitHub Code Scanning
+npx @farryq/piiscrub ./datasets --format sarif --out piiscrub.sarif
 ```
 
 ## License

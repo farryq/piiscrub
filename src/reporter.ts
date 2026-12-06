@@ -7,7 +7,7 @@ function pad(str: string, width: number): string {
 export function formatTable(report: ScrubReport): string {
   const lines: string[] = [];
   lines.push("");
-  lines.push("  piiscrub — Local PII & Secret Scrubber");
+  lines.push("  piiscrub v0.2.0 — Local PII & Secret Scrubber");
   lines.push("");
   lines.push(
     `  Files scanned: ${report.scannedFiles} · Files with findings: ${report.filesWithFindings} · Total findings: ${report.totalFindings}`
@@ -51,7 +51,7 @@ export function formatTable(report: ScrubReport): string {
   }
   if (report.scrubbedFiles.length > 0) {
     lines.push("");
-    lines.push(`  Scrubbed ${report.scrubbedFiles.length} file(s) in-place (backups saved as *.piiscrub.bak).`);
+    lines.push(`  Scrubbed ${report.scrubbedFiles.length} file(s) in-place.`);
   }
   lines.push("");
   return lines.join("\n");
@@ -82,6 +82,40 @@ export function formatMarkdown(report: ScrubReport): string {
     );
   }
   return lines.join("\n");
+}
+
+export function formatSarif(report: ScrubReport): string {
+  const sarif = {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "piiscrub",
+            version: "0.2.0",
+            informationUri: "https://github.com/farryq/piiscrub",
+          },
+        },
+        results: report.findings.map((f) => ({
+          ruleId: `piiscrub/${f.kind}`,
+          level: f.severity === "critical" ? "error" : f.severity === "high" ? "warning" : "note",
+          message: {
+            text: `Detected ${f.kind} (${f.masked}); recommended replacement: ${f.placeholder}`,
+          },
+          locations: [
+            {
+              physicalLocation: {
+                artifactLocation: { uri: f.file },
+                region: { startLine: f.line, startColumn: f.column },
+              },
+            },
+          ],
+        })),
+      },
+    ],
+  };
+  return JSON.stringify(sarif, null, 2);
 }
 
 function esc(s: string): string {

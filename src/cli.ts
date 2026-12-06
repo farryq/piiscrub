@@ -1,27 +1,41 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import { buildDemoReport, buildReport, scanPath, scanText } from "./scrubber.js";
-import { formatHtml, formatMarkdown, formatTable } from "./reporter.js";
+import {
+  buildDemoReport,
+  buildReport,
+  restoreText,
+  scanPath,
+  scanText,
+  type PiiKind,
+  type ScrubMode,
+} from "./scrubber.js";
+import { formatHtml, formatMarkdown, formatSarif, formatTable } from "./reporter.js";
 
 function printHelp(): void {
   console.log(`
-piiscrub — Zero-dependency local PII & secret scrubber for LLM prompts, datasets & logs
+piiscrub v0.2.0 — Zero-dependency local PII & secret scrubber for LLM prompts, datasets & logs
 
 Usage:
   piiscrub [path] [options]
-  cat prompts.jsonl | piiscrub --stdin --scrub
+  cat prompts.jsonl | piiscrub --stdin --scrub --mode token --map-out map.json
+  cat llm_reply.txt | piiscrub --stdin --restore map.json
 
 Options:
-  --scrub             Redact detected PII/secrets in-place (creates *.piiscrub.bak)
-  --no-backup         Do not write *.piiscrub.bak backup files when scrubbing
-  --dry-run           Preview redaction without modifying files
-  --stdin             Read text from standard input (prints redacted text when --scrub is set)
-  --format <fmt>      Output format: table | json | markdown | html (default: table)
-  --out <file>        Write formatted report to a file
-  --fail-on-pii       Exit with code 1 if any PII or secret is detected
-  --fail-on-critical  Exit with code 1 if any critical finding is detected
-  --demo              Run a zero-config synthetic demo
-  -h, --help          Show this help message
+  --scrub                  Redact detected PII/secrets in-place (creates *.piiscrub.bak)
+  --mode <tag|token>       Redaction style: tag ([REDACTED_EMAIL]) or reversible token ([EMAIL_1])
+  --map-out <file>         Write reversible token map JSON (requires --mode token)
+  --restore <map.json>     Restore tokenized text back to originals (with --stdin)
+  --no-backup              Do not write *.piiscrub.bak backup files when scrubbing
+  --dry-run                Preview redaction without modifying files
+  --ignore <pattern>       Ignore matching file/dir path (repeatable; also reads .piiscrubignore)
+  --exclude-kind <list>    Comma-separated detector kinds to skip (e.g. ipv4,phone)
+  --stdin                  Read text from standard input
+  --format <fmt>           Output format: table | json | markdown | html | sarif (default: table)
+  --out <file>             Write formatted report to a file
+  --fail-on-pii            Exit with code 1 if any PII or secret is detected
+  --fail-on-critical       Exit with code 1 if any critical finding is detected
+  --demo                   Run a zero-config synthetic demo
+  -h, --help               Show this help message
 `);
 }
 
@@ -38,14 +52,19 @@ function main(): void {
 
   let target = ".";
   let scrub = false;
+  let mode: ScrubMode = "tag";
+  let mapOut: string | undefined;
+  let restoreMapPath: string | undefined;
   let noBackup = false;
   let dryRun = false;
   let useStdin = false;
-  let format: "table" | "json" | "markdown" | "html" = "table";
+  let format: "table" | "json" | "markdown" | "html" | "sarif" = "table";
   let outFile: string | undefined;
   let failOnPii = false;
   let failOnCritical = false;
   let demo = false;
+  const ignorePatterns: string[] = [];
+  const excludeKinds: PiiKind[] = [];
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -56,9 +75,25 @@ function main(): void {
     else if (a === "--fail-on-pii") failOnPii = true;
     else if (a === "--fail-on-critical") failOnCritical = true;
     else if (a === "--demo") demo = true;
-    else if (a === "--format" && args[i + 1]) {
+    else if (a === "--mode" && args[i + 1]) {
+      const m = args[++i];
+      if (m === "tag" || m === "token") mode = m;
+    } else if (a === "--map-out" && args[i + 1]) {
+      mapOut = args[++i];
+    } else if (a === "--restore" && args[i + 1]) {
+      restoreMapPath = args[++i];
+    } else if (a === "--ignore" && args[i + 1]) {
+      ignorePatterns.push(args[++i]);
+    } else if (a === "--exclude-kind" && args[i + 1]) {
+      for (const k of args[++i].split(",")) {
+        const clean = k.trim() as PiiKind;
+        if (clean) excludeKinds.push(clean);
+      }
+    } else if (a === "--format" && args[i + 1]) {
       const f = args[++i];
-      if (f === "table" || f === "json" || f === "markdown" || f === "html") format = f;
+      if (f === "table" || f === "json" || f === "markdown" || f === "html" || f === "sarif") {
+        format = f;
+      }
     } else if (a === "--out" && args[i + 1]) {
       outFile = args[++i];
     } else if (!a.startsWith("-")) {
@@ -66,25 +101,45 @@ function main(): void {
     }
   }
 
+  const render = (report: ReturnType<typeof buildReport>): string =>
+    format === "json"
+      ? JSON.stringify(report, null, 2)
+      : format === "markdown"
+        ? formatMarkdown(report)
+        : format === "html"
+          ? formatHtml(report)
+          : format === "sarif"
+            ? formatSarif(report)
+            : formatTable(report);
+
   if (demo) {
     const { report, sampleRedacted } = buildDemoReport();
-    if (format === "json") console.log(JSON.stringify({ report, sampleRedacted }, null, 2));
-    else if (format === "markdown") console.log(formatMarkdown(report));
-    else if (format === "html") console.log(formatHtml(report));
-    else {
+    if (format === "table") {
       console.log(formatTable(report));
-      console.log("  Sample Redacted Output:");
+      console.log("  Sample Reversible-Token Redacted Output:");
       for (const line of sampleRedacted.split("\n")) {
         console.log(`    ${line}`);
       }
       console.log("");
+    } else {
+      console.log(render(report));
     }
+    process.exit(0);
+  }
+
+  if (restoreMapPath) {
+    const map = JSON.parse(fs.readFileSync(restoreMapPath, "utf8")) as Record<string, string>;
+    const input = useStdin ? readStdin() : fs.readFileSync(target, "utf8");
+    process.stdout.write(restoreText(input, map));
     process.exit(0);
   }
 
   if (useStdin) {
     const input = readStdin();
-    const res = scanText(input, "<stdin>", scrub);
+    const res = scanText(input, "<stdin>", { scrub, mode, excludeKinds });
+    if (mapOut && res.tokenMap) {
+      fs.writeFileSync(mapOut, JSON.stringify(res.tokenMap, null, 2), "utf8");
+    }
     if (scrub) {
       process.stdout.write(res.scrubbedContent ?? input);
       const report = buildReport([res]);
@@ -93,14 +148,7 @@ function main(): void {
       process.exit(0);
     }
     const report = buildReport([res]);
-    const rendered =
-      format === "json"
-        ? JSON.stringify(report, null, 2)
-        : format === "markdown"
-          ? formatMarkdown(report)
-          : format === "html"
-            ? formatHtml(report)
-            : formatTable(report);
+    const rendered = render(report);
     if (outFile) fs.writeFileSync(outFile, rendered, "utf8");
     else console.log(rendered);
 
@@ -111,19 +159,18 @@ function main(): void {
 
   const report = scanPath(target, {
     scrub,
+    mode,
     dryRun,
     backup: !noBackup,
+    ignorePatterns,
+    excludeKinds,
   });
 
-  const rendered =
-    format === "json"
-      ? JSON.stringify(report, null, 2)
-      : format === "markdown"
-        ? formatMarkdown(report)
-        : format === "html"
-          ? formatHtml(report)
-          : formatTable(report);
+  if (mapOut && report.tokenMap) {
+    fs.writeFileSync(mapOut, JSON.stringify(report.tokenMap, null, 2), "utf8");
+  }
 
+  const rendered = render(report);
   if (outFile) {
     fs.writeFileSync(outFile, rendered, "utf8");
     console.log(`Wrote report to ${outFile}`);

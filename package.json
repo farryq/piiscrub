@@ -1,6 +1,6 @@
 {
   "name": "@farryq/piiscrub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency local PII and secret scrubber for LLM prompts, CSV/JSONL datasets, and logs — detect, redact, and gate in CI.",
   "type": "module",
   "license": "MIT",

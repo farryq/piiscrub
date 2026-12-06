@@ -5,13 +5,18 @@ export type PiiSeverity = "critical" | "high" | "medium";
 
 export type PiiKind =
   | "private_key"
+  | "db_uri"
+  | "bearer_token"
   | "api_key"
   | "jwt"
   | "credit_card"
+  | "iban"
   | "ssn"
   | "email"
   | "phone"
   | "ipv4";
+
+export type ScrubMode = "tag" | "token";
 
 export interface PiiFinding {
   file: string;
@@ -27,6 +32,7 @@ export interface FileScanResult {
   file: string;
   findings: PiiFinding[];
   scrubbedContent?: string;
+  tokenMap?: Record<string, string>;
 }
 
 export interface ScrubReport {
@@ -37,13 +43,17 @@ export interface ScrubReport {
   byKind: Partial<Record<PiiKind, number>>;
   findings: PiiFinding[];
   scrubbedFiles: string[];
+  tokenMap?: Record<string, string>;
 }
 
 export interface ScanOptions {
   scrub?: boolean;
+  mode?: ScrubMode;
   dryRun?: boolean;
   backup?: boolean;
   maxFileBytes?: number;
+  ignorePatterns?: string[];
+  excludeKinds?: PiiKind[];
 }
 
 const SKIP_DIRS = new Set([
@@ -88,6 +98,7 @@ interface DetectorRule {
   kind: PiiKind;
   severity: PiiSeverity;
   placeholder: string;
+  tokenPrefix: string;
   regex: RegExp;
   validate?: (match: string) => boolean;
 }
@@ -108,6 +119,21 @@ export function isValidLuhn(raw: string): boolean {
     doubleNext = !doubleNext;
   }
   return sum % 10 === 0;
+}
+
+export function isValidIban(raw: string): boolean {
+  const clean = raw.replace(/\s+/g, "").toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(clean)) return false;
+  const rearranged = clean.slice(4) + clean.slice(0, 4);
+  let remainder = 0;
+  for (const ch of rearranged) {
+    const code = ch.charCodeAt(0);
+    const val = code >= 65 && code <= 90 ? String(code - 55) : ch;
+    for (const digit of val) {
+      remainder = (remainder * 10 + Number(digit)) % 97;
+    }
+  }
+  return remainder === 1;
 }
 
 function isPublicIpv4(ip: string): boolean {
@@ -141,12 +167,28 @@ const RULES: DetectorRule[] = [
     kind: "private_key",
     severity: "critical",
     placeholder: "[REDACTED_PRIVATE_KEY]",
+    tokenPrefix: "PRIVATE_KEY",
     regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  },
+  {
+    kind: "db_uri",
+    severity: "critical",
+    placeholder: "[REDACTED_DB_URI]",
+    tokenPrefix: "DB_URI",
+    regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp):\/\/[^:\s/]+:[^@\s/]+@[^\s"'`<>]+/gi,
+  },
+  {
+    kind: "bearer_token",
+    severity: "critical",
+    placeholder: "[REDACTED_BEARER]",
+    tokenPrefix: "BEARER",
+    regex: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/g,
   },
   {
     kind: "api_key",
     severity: "critical",
     placeholder: "[REDACTED_API_KEY]",
+    tokenPrefix: "API_KEY",
     regex:
       /\b(?:AKIA[0-9A-Z]{16}|sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{15,}|AIza[0-9A-Za-z_-]{35})\b/g,
   },
@@ -154,12 +196,14 @@ const RULES: DetectorRule[] = [
     kind: "jwt",
     severity: "critical",
     placeholder: "[REDACTED_JWT]",
+    tokenPrefix: "JWT",
     regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
   },
   {
     kind: "credit_card",
     severity: "critical",
     placeholder: "[REDACTED_CARD]",
+    tokenPrefix: "CARD",
     regex: /\b(?:\d[ -]*?){13,19}\b/g,
     validate: (m) => {
       const trimmed = m.trim();
@@ -170,9 +214,18 @@ const RULES: DetectorRule[] = [
     },
   },
   {
+    kind: "iban",
+    severity: "high",
+    placeholder: "[REDACTED_IBAN]",
+    tokenPrefix: "IBAN",
+    regex: /\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,4})?\b/g,
+    validate: isValidIban,
+  },
+  {
     kind: "ssn",
     severity: "high",
     placeholder: "[REDACTED_SSN]",
+    tokenPrefix: "SSN",
     regex: /\b\d{3}-\d{2}-\d{4}\b/g,
     validate: isValidSsn,
   },
@@ -180,18 +233,21 @@ const RULES: DetectorRule[] = [
     kind: "email",
     severity: "high",
     placeholder: "[REDACTED_EMAIL]",
+    tokenPrefix: "EMAIL",
     regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
   },
   {
     kind: "phone",
     severity: "high",
     placeholder: "[REDACTED_PHONE]",
+    tokenPrefix: "PHONE",
     regex: /(?<!\w)(?:\+?\d{1,3}[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b/g,
   },
   {
     kind: "ipv4",
     severity: "medium",
     placeholder: "[REDACTED_IP]",
+    tokenPrefix: "IP",
     regex: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
     validate: isPublicIpv4,
   },
@@ -206,11 +262,28 @@ function offsetToLineCol(text: string, offset: number): { line: number; column: 
   };
 }
 
+export interface TextScanOptions {
+  scrub?: boolean;
+  mode?: ScrubMode;
+  excludeKinds?: PiiKind[];
+  tokenCounter?: Record<string, number>;
+  valueToToken?: Map<string, string>;
+}
+
 export function scanText(
   content: string,
   fileLabel = "<stdin>",
-  scrub = false
+  scrubOrOpts: boolean | TextScanOptions = false
 ): FileScanResult {
+  const opts: TextScanOptions =
+    typeof scrubOrOpts === "boolean" ? { scrub: scrubOrOpts } : scrubOrOpts;
+  const scrub = Boolean(opts.scrub);
+  const mode: ScrubMode = opts.mode ?? "tag";
+  const excluded = new Set(opts.excludeKinds ?? []);
+  const counter = opts.tokenCounter ?? {};
+  const valueToToken = opts.valueToToken ?? new Map<string, string>();
+  const tokenMap: Record<string, string> = {};
+
   interface RawMatch {
     start: number;
     end: number;
@@ -220,6 +293,7 @@ export function scanText(
 
   const rawMatches: RawMatch[] = [];
   for (const rule of RULES) {
+    if (excluded.has(rule.kind)) continue;
     const re = new RegExp(rule.regex.source, rule.regex.flags);
     let m: RegExpExecArray | null;
     while ((m = re.exec(content)) !== null) {
@@ -235,7 +309,6 @@ export function scanText(
     }
   }
 
-  // Sort by start ascending, then longest match first, and drop overlapping matches
   rawMatches.sort((a, b) => a.start - b.start || b.end - a.end);
   const kept: RawMatch[] = [];
   let cursor = -1;
@@ -245,7 +318,22 @@ export function scanText(
     cursor = item.end;
   }
 
-  const findings: PiiFinding[] = kept.map((item) => {
+  const resolvePlaceholder = (item: RawMatch): string => {
+    if (mode === "tag") return item.rule.placeholder;
+    const cacheKey = `${item.rule.kind}:${item.raw}`;
+    let tok = valueToToken.get(cacheKey);
+    if (!tok) {
+      counter[item.rule.tokenPrefix] = (counter[item.rule.tokenPrefix] ?? 0) + 1;
+      tok = `[${item.rule.tokenPrefix}_${counter[item.rule.tokenPrefix]}]`;
+      valueToToken.set(cacheKey, tok);
+    }
+    tokenMap[tok] = item.raw;
+    return tok;
+  };
+
+  const placeholders = kept.map(resolvePlaceholder);
+
+  const findings: PiiFinding[] = kept.map((item, idx) => {
     const { line, column } = offsetToLineCol(content, item.start);
     return {
       file: fileLabel,
@@ -254,7 +342,7 @@ export function scanText(
       kind: item.rule.kind,
       severity: item.rule.severity,
       masked: maskValue(item.raw, item.rule.kind),
-      placeholder: item.rule.placeholder,
+      placeholder: placeholders[idx],
     };
   });
 
@@ -262,18 +350,55 @@ export function scanText(
   if (scrub) {
     let out = "";
     let last = 0;
-    for (const item of kept) {
-      out += content.slice(last, item.start) + item.rule.placeholder;
-      last = item.end;
+    for (let i = 0; i < kept.length; i++) {
+      out += content.slice(last, kept[i].start) + placeholders[i];
+      last = kept[i].end;
     }
     out += content.slice(last);
     scrubbedContent = out;
   }
 
-  return { file: fileLabel, findings, scrubbedContent };
+  return {
+    file: fileLabel,
+    findings,
+    scrubbedContent,
+    tokenMap: mode === "token" ? tokenMap : undefined,
+  };
 }
 
-function collectFiles(targetPath: string, maxFileBytes: number): string[] {
+export function restoreText(redacted: string, tokenMap: Record<string, string>): string {
+  let out = redacted;
+  for (const [token, original] of Object.entries(tokenMap)) {
+    out = out.split(token).join(original);
+  }
+  return out;
+}
+
+function loadIgnorePatterns(baseDir: string, extra: string[] = []): string[] {
+  const patterns = [...extra];
+  const ignoreFile = path.join(baseDir, ".piiscrubignore");
+  if (fs.existsSync(ignoreFile) && fs.statSync(ignoreFile).isFile()) {
+    const lines = fs.readFileSync(ignoreFile, "utf8").split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed && !trimmed.startsWith("#")) patterns.push(trimmed);
+    }
+  }
+  return patterns;
+}
+
+function isIgnored(relPath: string, patterns: string[]): boolean {
+  const norm = relPath.replace(/\\/g, "/");
+  for (const p of patterns) {
+    const clean = p.replace(/\/$/, "");
+    if (norm === clean || norm.startsWith(clean + "/") || norm.includes(clean)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectFiles(targetPath: string, maxFileBytes: number, ignorePatterns: string[]): string[] {
   const abs = path.resolve(targetPath);
   const stat = fs.statSync(abs);
   if (stat.isFile()) {
@@ -282,8 +407,10 @@ function collectFiles(targetPath: string, maxFileBytes: number): string[] {
   const results: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (SKIP_DIRS.has(entry.name)) continue;
+      if (SKIP_DIRS.has(entry.name) || entry.name === ".piiscrubignore") continue;
       const full = path.join(dir, entry.name);
+      const rel = path.relative(abs, full);
+      if (isIgnored(rel, ignorePatterns)) continue;
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.isFile()) {
@@ -302,7 +429,10 @@ function collectFiles(targetPath: string, maxFileBytes: number): string[] {
   return results.sort();
 }
 
-export function buildReport(results: FileScanResult[], scrubbedFiles: string[] = []): ScrubReport {
+export function buildReport(
+  results: FileScanResult[],
+  scrubbedFiles: string[] = []
+): ScrubReport {
   const bySeverity: Record<PiiSeverity, number> = {
     critical: 0,
     high: 0,
@@ -310,6 +440,7 @@ export function buildReport(results: FileScanResult[], scrubbedFiles: string[] =
   };
   const byKind: Partial<Record<PiiKind, number>> = {};
   const allFindings: PiiFinding[] = [];
+  const mergedTokenMap: Record<string, string> = {};
   let filesWithFindings = 0;
 
   for (const res of results) {
@@ -319,6 +450,7 @@ export function buildReport(results: FileScanResult[], scrubbedFiles: string[] =
       bySeverity[f.severity]++;
       byKind[f.kind] = (byKind[f.kind] ?? 0) + 1;
     }
+    if (res.tokenMap) Object.assign(mergedTokenMap, res.tokenMap);
   }
 
   return {
@@ -329,26 +461,34 @@ export function buildReport(results: FileScanResult[], scrubbedFiles: string[] =
     byKind,
     findings: allFindings,
     scrubbedFiles,
+    tokenMap: Object.keys(mergedTokenMap).length > 0 ? mergedTokenMap : undefined,
   };
 }
 
 export function scanPath(targetPath: string, options: ScanOptions = {}): ScrubReport {
   const maxFileBytes = options.maxFileBytes ?? 5 * 1024 * 1024;
-  const files = collectFiles(targetPath, maxFileBytes);
-  const baseDir = fs.statSync(path.resolve(targetPath)).isDirectory()
-    ? path.resolve(targetPath)
-    : path.dirname(path.resolve(targetPath));
+  const abs = path.resolve(targetPath);
+  const baseDir = fs.statSync(abs).isDirectory() ? abs : path.dirname(abs);
+  const ignorePatterns = loadIgnorePatterns(baseDir, options.ignorePatterns ?? []);
+  const files = collectFiles(targetPath, maxFileBytes, ignorePatterns);
 
   const results: FileScanResult[] = [];
   const scrubbedFiles: string[] = [];
+  const tokenCounter: Record<string, number> = {};
+  const valueToToken = new Map<string, string>();
 
   for (const file of files) {
     const buf = fs.readFileSync(file);
-    // Skip binary files containing null bytes
     if (buf.includes(0)) continue;
     const text = buf.toString("utf8");
     const rel = path.relative(baseDir, file) || path.basename(file);
-    const res = scanText(text, rel, Boolean(options.scrub));
+    const res = scanText(text, rel, {
+      scrub: Boolean(options.scrub),
+      mode: options.mode ?? "tag",
+      excludeKinds: options.excludeKinds,
+      tokenCounter,
+      valueToToken,
+    });
     results.push(res);
 
     if (options.scrub && !options.dryRun && res.findings.length > 0 && res.scrubbedContent !== undefined) {
@@ -367,9 +507,10 @@ export function buildDemoReport(): { report: ScrubReport; sampleRedacted: string
   const samplePrompt = [
     `{"user": "alice.chen@acme-corp.example", "phone": "(415) 555-0198", "ssn": "123-45-6789"}`,
     `{"card": "4532-0151-1283-0366", "ip": "203.0.113.42", "key": "sk-proj-DemoKeyABCDEFGHIJKLMNOPQRSTUVWXYZ"}`,
+    `{"db": "postgres://admin:secretpass@db.internal:5432/prod", "iban": "DE89 3704 0044 0532 0130 00"}`,
   ].join("\n");
 
-  const res = scanText(samplePrompt, "prompts/support_tickets.jsonl", true);
+  const res = scanText(samplePrompt, "prompts/support_tickets.jsonl", { scrub: true, mode: "token" });
   return {
     report: buildReport([res], []),
     sampleRedacted: res.scrubbedContent ?? samplePrompt,
