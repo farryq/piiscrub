@@ -1,0 +1,31 @@
+name: "piiscrub — PII & Secret Gate"
+description: "Scan LLM prompts, datasets, and logs for PII and secrets in CI with zero external API calls."
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  path:
+    description: "File or directory to scan"
+    required: false
+    default: "."
+  fail-on-pii:
+    description: "Fail the workflow if any PII or secret is detected"
+    required: false
+    default: "true"
+  format:
+    description: "Output format (table, markdown, json)"
+    required: false
+    default: "markdown"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run piiscrub
+      shell: bash
+      run: |
+        FLAGS="--format ${{ inputs.format }}"
+        if [ "${{ inputs.fail-on-pii }}" = "true" ]; then
+          FLAGS="$FLAGS --fail-on-pii"
+        fi
+        npx --yes @farryq/piiscrub@0.1.0 "${{ inputs.path }}" $FLAGS

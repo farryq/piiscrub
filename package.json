@@ -1,0 +1,52 @@
+{
+  "name": "@farryq/piiscrub",
+  "version": "0.1.0",
+  "description": "Zero-dependency local PII and secret scrubber for LLM prompts, CSV/JSONL datasets, and logs — detect, redact, and gate in CI.",
+  "type": "module",
+  "license": "MIT",
+  "author": "farryq",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/farryq/piiscrub.git"
+  },
+  "homepage": "https://github.com/farryq/piiscrub#readme",
+  "bugs": {
+    "url": "https://github.com/farryq/piiscrub/issues"
+  },
+  "keywords": [
+    "pii",
+    "redaction",
+    "privacy",
+    "llm",
+    "dataset",
+    "secrets",
+    "gdpr",
+    "hipaa",
+    "cli",
+    "security"
+  ],
+  "bin": {
+    "piiscrub": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.4"
+  }
+}
