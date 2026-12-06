@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -39,6 +40,7 @@ Options:
   --save-baseline <file>   Save current findings as a baseline JSON file
   --baseline <file>        Only report new findings not present in baseline JSON
   --stdin                  Read text from standard input
+  --staged                 Scan only git-staged files (ideal for pre-commit hooks)
   --format <fmt>           Output format: table | json | markdown | html | sarif (default: table)
   --out <file>             Write formatted report to a file
   --fail-on-pii            Exit with code 1 if any PII or secret is detected
@@ -67,6 +69,7 @@ function main(): void {
   let noBackup = false;
   let dryRun = false;
   let useStdin = false;
+  let useStaged = false;
   let format: "table" | "json" | "markdown" | "html" | "sarif" = "table";
   let outFile: string | undefined;
   let configPath: string | undefined;
@@ -84,6 +87,7 @@ function main(): void {
     else if (a === "--no-backup") noBackup = true;
     else if (a === "--dry-run") dryRun = true;
     else if (a === "--stdin") useStdin = true;
+    else if (a === "--staged") useStaged = true;
     else if (a === "--fail-on-pii") failOnPii = true;
     else if (a === "--fail-on-critical") failOnCritical = true;
     else if (a === "--demo") demo = true;
@@ -153,6 +157,28 @@ function main(): void {
       process.exit(0);
     }
     const report = buildReport([res]);
+    const rendered = render(report);
+    if (outFile) fs.writeFileSync(outFile, rendered, "utf8");
+    else console.log(rendered);
+    if (failOnPii && report.totalFindings > 0) process.exit(1);
+    if (failOnCritical && report.bySeverity.critical > 0) process.exit(1);
+    process.exit(0);
+  }
+
+  if (useStaged) {
+    const stagedList = execSync("git diff --cached --name-only --diff-filter=ACM", {
+      encoding: "utf8",
+    })
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s && fs.existsSync(s));
+    const results = [];
+    for (const rel of stagedList) {
+      const buf = fs.readFileSync(rel);
+      if (buf.includes(0)) continue;
+      results.push(scanText(buf.toString("utf8"), rel, { scrub: false, excludeKinds }));
+    }
+    const report = buildReport(results);
     const rendered = render(report);
     if (outFile) fs.writeFileSync(outFile, rendered, "utf8");
     else console.log(rendered);
