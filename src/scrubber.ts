@@ -14,7 +14,8 @@ export type PiiKind =
   | "ssn"
   | "email"
   | "phone"
-  | "ipv4";
+  | "ipv4"
+  | "mac_address";
 
 export type ScrubMode = "tag" | "token";
 
@@ -190,7 +191,14 @@ const RULES: DetectorRule[] = [
     placeholder: "[REDACTED_API_KEY]",
     tokenPrefix: "API_KEY",
     regex:
-      /\b(?:AKIA[0-9A-Z]{16}|sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{15,}|AIza[0-9A-Za-z_-]{35})\b/g,
+      /\b(?:AKIA[0-9A-Z]{16}|sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{15,}|AIza[0-9A-Za-z_-]{35}|whsec_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{20,})\b/g,
+  },
+  {
+    kind: "mac_address",
+    severity: "medium",
+    placeholder: "[REDACTED_MAC]",
+    tokenPrefix: "MAC",
+    regex: /\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g,
   },
   {
     kind: "jwt",
