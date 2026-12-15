@@ -34,3 +34,10 @@ npx @farryq/piiscrub ./datasets --format sarif --out piiscrub.sarif
 ## License
 
 MIT © [farryq](https://github.com/farryq)
+
+
+## Interactive Browser Companion (100% Offline)
+
+Want to scrub sensitive prompts, logs, or documents visually in your browser with zero server uploads?
+- Try **[SafeParse — Offline AI Privacy Redactor](https://safeparse.qufengyu.com)** or **[SafeAstra](https://astra.qufengyu.com)**
+- Full-stack repo audit: `npx @farryq/repoguard .`
