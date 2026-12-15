@@ -511,6 +511,37 @@ export function scanPath(targetPath: string, options: ScanOptions = {}): ScrubRe
   return buildReport(results, scrubbedFiles);
 }
 
+export interface RedactionSession {
+  scrub: (text: string) => string;
+  restore: (text: string) => string;
+  getMapping: () => Record<string, string>;
+}
+
+export function createRedactionSession(): RedactionSession {
+  const tokenCounter: Record<string, number> = {};
+  const valueToToken = new Map<string, string>();
+  const tokenMap: Record<string, string> = {};
+
+  return {
+    scrub(text: string): string {
+      const res = scanText(text, "session", {
+        scrub: true,
+        mode: "token",
+        tokenCounter,
+        valueToToken,
+      });
+      if (res.tokenMap) Object.assign(tokenMap, res.tokenMap);
+      return res.scrubbedContent ?? text;
+    },
+    restore(text: string): string {
+      return restoreText(text, tokenMap);
+    },
+    getMapping(): Record<string, string> {
+      return { ...tokenMap };
+    },
+  };
+}
+
 export function buildDemoReport(): { report: ScrubReport; sampleRedacted: string } {
   const samplePrompt = [
     `{"user": "alice.chen@acme-corp.example", "phone": "(415) 555-0198", "ssn": "123-45-6789"}`,
